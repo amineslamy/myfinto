@@ -62,6 +62,13 @@ class TimeTrackingViewModel(application: Application) : AndroidViewModel(applica
     init {
         checkActiveSession()
         loadCurrentMonthObligatoryHours()
+        rescheduleReminders()
+    }
+
+    private fun rescheduleReminders() {
+        viewModelScope.launch {
+            WorkReminderScheduler.reschedule(getApplication())
+        }
     }
 
     fun checkActiveSession() {
@@ -133,7 +140,9 @@ class TimeTrackingViewModel(application: Application) : AndroidViewModel(applica
                 val updated = active.copy(endTimeMillis = maxOf(active.startTimeMillis + 1000, now))
                 repository.updateRecord(updated)
             }
+            WorkReminderScheduler.cancelAll(getApplication())
             checkActiveSession()
+            rescheduleReminders()
         }
     }
 
@@ -162,13 +171,16 @@ class TimeTrackingViewModel(application: Application) : AndroidViewModel(applica
             )
             repository.insertRecord(record)
             checkActiveSession()
+            rescheduleReminders()
         }
     }
 
     fun updateRecord(record: TimeRecord) {
         viewModelScope.launch {
             repository.updateRecord(record)
+            if (record.endTimeMillis != null) WorkReminderScheduler.cancelAll(getApplication())
             checkActiveSession()
+            rescheduleReminders()
         }
     }
 
@@ -176,6 +188,7 @@ class TimeTrackingViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             repository.deleteRecord(record)
             checkActiveSession()
+            rescheduleReminders()
         }
     }
 
@@ -439,6 +452,7 @@ class TimeTrackingViewModel(application: Application) : AndroidViewModel(applica
                 )
             )
             refreshMonthlyObligatoryHours(year, month)
+            rescheduleReminders()
         }
     }
 
@@ -446,6 +460,7 @@ class TimeTrackingViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             repository.deleteLeave(leave)
             refreshMonthlyObligatoryHours(leave.jalaliYear, leave.jalaliMonth)
+            rescheduleReminders()
         }
     }
 

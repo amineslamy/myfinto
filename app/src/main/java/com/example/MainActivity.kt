@@ -93,6 +93,19 @@ fun TimeTrackerApp(viewModel: TimeTrackingViewModel = viewModel()) {
     var activeTab by remember { mutableIntStateOf(0) }
     var showCloudSettings by remember { mutableStateOf(false) }
 
+    // مجوز نوتیفیکیشن برای یادآورهای ورود/خروج (اندروید ۱۳ به بالا)
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     // Enforce Right-to-Left (RTL) Layout Direction strictly for Persian (Farsi) UI
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         if (showCloudSettings) {
@@ -229,7 +242,25 @@ fun TimeRegistrationTab(
     
     var editingRecord by remember { mutableStateOf<TimeRecord?>(null) }
     var reportingRecord by remember { mutableStateOf<TimeRecord?>(null) }
+    var staleDismissedId by remember { mutableStateOf<Long?>(null) }
     val allReports by viewModel.allReports.collectAsStateWithLifecycle()
+
+    // شیفت جا مانده از روز قبل: پیشنهاد ساعت خروج از روی تاریخچه
+    val staleRecord = activeRecord?.takeIf {
+        it.id != staleDismissedId &&
+            (it.jalaliYear != today.year || it.jalaliMonth != today.month || it.jalaliDay != today.day)
+    }
+    if (staleRecord != null) {
+        StaleShiftDialog(
+            record = staleRecord,
+            allRecords = allRecords,
+            onDismiss = { staleDismissedId = staleRecord.id },
+            onConfirm = { updated ->
+                viewModel.updateRecord(updated)
+                staleDismissedId = staleRecord.id
+            }
+        )
+    }
 
     if (editingRecord != null) {
         EditRecordDialog(
@@ -248,7 +279,7 @@ fun TimeRegistrationTab(
     }
     val currentMonthRecords = allRecords.filter { it.jalaliYear == today.year && it.jalaliMonth == today.month }
     val currentMillis = System.currentTimeMillis()
-    val activeDurationMs = if (activeRecord?.jalaliYear == today.year && activeRecord?.jalaliMonth == today.month) {
+    val activeDurationMs = if (activeRecord?.jalaliYear == today.year && activeRecord?.jalaliMonth == today.month && activeRecord?.jalaliDay == today.day) {
         currentMillis - activeRecord.startTimeMillis
     } else {
         0L
@@ -1419,6 +1450,107 @@ fun ReportsTab(viewModel: TimeTrackingViewModel) {
             }
         }
     }
+}
+
+/**
+ * شیفتی از روز قبل باز مانده: ساعت خروج پیشنهادی از روی ساعت‌های خروج
+ * همان روز هفته در هفته‌های قبل پر می‌شود تا کاربر مجبور نباشد حدس بزند.
+ */
+@Composable
+fun StaleShiftDialog(
+    record: TimeRecord,
+    allRecords: List<TimeRecord>,
+    onDismiss: () -> Unit,
+    onConfirm: (TimeRecord) -> Unit
+) {
+    val now = System.currentTimeMillis()
+    val startMinutes = WorkPattern.minutesOfDay(record.startTimeMillis)
+    val suggestedEnd = remember(record.id, allRecords.size) {
+        val pattern = WorkPattern.fromRecords(
+            allRecords, WorkPattern.dayOfWeekOf(record.startTimeMillis), now
+        )
+        if (pattern.endMinutes > startMinutes) pattern.endMinutes
+        else WorkPattern.standardEndMinutes(startMinutes, WorkPattern.dayOfWeekOf(record.startTimeMillis))
+    }
+    var endH by remember(record.id) { mutableStateOf(String.format(Locale.US, "%02d", suggestedEnd / 60)) }
+    var endM by remember(record.id) { mutableStateOf(String.format(Locale.US, "%02d", suggestedEnd % 60)) }
+
+    val dateLabel = "${record.jalaliDay} ${JalaliCalendarHelper.getPersianMonthName(record.jalaliMonth)} ${record.jalaliYear}"
+    val startTimeLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date(record.startTimeMillis))
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        title = {
+            Text(
+                text = "شیفت $dateLabel باز مانده",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF00B0FF),
+                textAlign = TextAlign.Right,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "ورود ساعت $startTimeLabel ثبت شده ولی خروج نزده‌ای. ساعت خروج معمول تو در این روز هفته ${WorkPattern.formatMinutes(suggestedEnd)} بوده؛ اگر درست است تأیید کن، وگرنه ساعت واقعی را وارد کن.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF64748B),
+                    textAlign = TextAlign.Right,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = endH,
+                        onValueChange = { endH = it },
+                        label = { Text("ساعت خروج", fontSize = 10.sp, color = Color(0xFF64748B)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF00B0FF),
+                            unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                        )
+                    )
+                    OutlinedTextField(
+                        value = endM,
+                        onValueChange = { endM = it },
+                        label = { Text("دقیقه خروج", fontSize = 10.sp, color = Color(0xFF64748B)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF00B0FF),
+                            unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                        )
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val h = endH.trim().toIntOrNull()?.coerceIn(0, 23) ?: (suggestedEnd / 60)
+                val m = endM.trim().toIntOrNull()?.coerceIn(0, 59) ?: (suggestedEnd % 60)
+                var endMillis = JalaliCalendarHelper.toEpochMillis(
+                    record.jalaliYear, record.jalaliMonth, record.jalaliDay, h, m
+                )
+                if (endMillis <= record.startTimeMillis) endMillis = record.startTimeMillis + 60 * 1000
+                onConfirm(record.copy(endTimeMillis = endMillis))
+            }) {
+                Text("بستن شیفت با این ساعت", color = Color(0xFF00B0FF), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("بعداً", color = Color(0xFF64748B), fontSize = 13.sp)
+            }
+        }
+    )
 }
 
 @Composable
