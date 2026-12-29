@@ -295,7 +295,7 @@ class TimeTrackingViewModel(application: Application) : AndroidViewModel(applica
     }
 
     /** پیمایش ماه‌های بین دو تاریخ (شمسی) و فراخوانی action برای هر ماه. */
-    private fun forEachMonthInRange(startMillis: Long, endMillis: Long, action: (Int, Int) -> Unit) {
+    private suspend fun forEachMonthInRange(startMillis: Long, endMillis: Long, action: suspend (Int, Int) -> Unit) {
         val start = JalaliCalendarHelper.fromEpochMillis(startMillis)
         val end = JalaliCalendarHelper.fromEpochMillis(maxOf(startMillis, endMillis))
         var year = start.year
