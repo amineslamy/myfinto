@@ -244,6 +244,7 @@ fun TimeRegistrationTab(
     var reportingRecord by remember { mutableStateOf<TimeRecord?>(null) }
     var staleDismissedId by remember { mutableStateOf<Long?>(null) }
     val allReports by viewModel.allReports.collectAsStateWithLifecycle()
+    val monthlyHourlyLeave by viewModel.currentMonthHourlyLeave.collectAsStateWithLifecycle()
 
     // شیفت جا مانده از روز قبل: پیشنهاد ساعت خروج از روی تاریخچه
     val staleRecord = activeRecord?.takeIf {
@@ -301,7 +302,9 @@ fun TimeRegistrationTab(
     val targetMinutesInt = ((currentMonthTarget - targetHoursInt) * 60).toInt()
     val targetString = String.format(Locale.US, "%d:%02d", targetHoursInt, targetMinutesInt)
 
-    val workedHoursDouble = workedMs.toDouble() / (1000 * 60 * 60)
+    // مرخصی ساعتی ماه (سقف‌خورده) به کارکردهای ثبت‌شده اضافه می‌شود و موظفی را کم نمی‌کند.
+    val effectiveWorkedMs = workedMs + (monthlyHourlyLeave * 60 * 60 * 1000).toLong()
+    val workedHoursDouble = effectiveWorkedMs.toDouble() / (1000 * 60 * 60)
     val diffHours = workedHoursDouble - currentMonthTarget
     val diffAbs = kotlin.math.abs(diffHours)
     val diffHoursInt = diffAbs.toInt()
@@ -873,6 +876,8 @@ fun ReportsTab(viewModel: TimeTrackingViewModel) {
     val today = JalaliCalendarHelper.fromEpochMillis(System.currentTimeMillis())
 
     val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
+    val currentMonthTarget by viewModel.currentMonthObligatoryHours.collectAsStateWithLifecycle()
+    var autoCalculating by remember { mutableStateOf(false) }
 
     var editingRecordInReports by remember { mutableStateOf<TimeRecord?>(null) }
 
@@ -901,6 +906,8 @@ fun ReportsTab(viewModel: TimeTrackingViewModel) {
     val reportWorkedHours by viewModel.reportWorkedHours.collectAsStateWithLifecycle()
     val reportObligatoryHours by viewModel.reportObligatoryHours.collectAsStateWithLifecycle()
     val reportLeaves by viewModel.reportLeaveDays.collectAsStateWithLifecycle()
+    val reportHourlyLeave by viewModel.reportHourlyLeave.collectAsStateWithLifecycle()
+    val reportHolidays by viewModel.reportHolidayDays.collectAsStateWithLifecycle()
 
     // Excel Export State
     var exportYear by remember { mutableStateOf(today.year.toString()) }
@@ -997,6 +1004,54 @@ fun ReportsTab(viewModel: TimeTrackingViewModel) {
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B0FF))
                     ) {
                         Text("ثبت موظفی ماه", fontWeight = FontWeight.Bold, color = Color(0xFF1F2937))
+                    }
+
+                    HorizontalDivider(color = Color(0xFF1F2937).copy(alpha = 0.08f))
+
+                    Text(
+                        text = "می‌توانید ساعت موظفی را با دریافت خودکار تعطیلات رسمی ماه از باحساب تنظیم کنید: روزهای شنبه‌تاچهارشنبه ۷ ساعت، پنجشنبه ۵ ساعت و جمعه و تعطیلات رسمی کسر می‌شوند.",
+                        fontSize = 11.sp,
+                        color = Color(0xFF64748B)
+                    )
+
+                    Button(
+                        enabled = !autoCalculating,
+                        onClick = {
+                            val y = targetYear.toIntOrNull() ?: today.year
+                            val m = targetMonth.toIntOrNull() ?: today.month
+                            if (m < 1 || m > 12) {
+                                Toast.makeText(context, "ماه نامعتبر است", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            autoCalculating = true
+                            viewModel.fetchOfficialHolidays(y, m) { result ->
+                                autoCalculating = false
+                                result.fold(
+                                    onSuccess = { count ->
+                                        val standard = viewModel.standardMonthlyHours(y, m)
+                                        Toast.makeText(
+                                            context,
+                                            "$count تعطیلی رسمی ثبت شد؛ ساعت موظفی ماه بر اساس تقویم تنظیم گردید (پایهٔ استاندارد ${String.format(Locale.US, "%.0f", standard)} ساعت).",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { error ->
+                                        Toast.makeText(context, "خطا در دریافت: ${error.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF))
+                    ) {
+                        Text(
+                            text = if (autoCalculating) "در حال محاسبه..." else "محاسبهٔ خودکار ساعت موظفی (باحساب)",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1F2937)
+                        )
                     }
                 }
             }
@@ -1183,6 +1238,30 @@ fun ReportsTab(viewModel: TimeTrackingViewModel) {
                             text = String.format(Locale.US, "%+.2f", delta) + " ساعت",
                             fontWeight = FontWeight.Bold,
                             color = deltaColor
+                        )
+                    }
+
+                    if (reportHourlyLeave > 0.0 || reportHolidays.isNotEmpty()) {
+                        HorizontalDivider(color = Color(0xFF1F2937).copy(alpha = 0.08f))
+                    }
+                    if (reportHourlyLeave > 0.0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("مرخصی ساعتی (اضافه به کارکرد):", fontSize = 13.sp, color = Color(0xFF64748B))
+                            Text(
+                                text = String.format(Locale.US, "%.2f", reportHourlyLeave) + " ساعت",
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF00B0FF)
+                            )
+                        }
+                    }
+                    if (reportHolidays.isNotEmpty()) {
+                        Text(
+                            text = "تعطیلات رسمی این بازه: ${reportHolidays.joinToString("، ") { it.jalaliDay.toString() }}",
+                            fontSize = 12.sp,
+                            color = Color(0xFF64748B)
                         )
                     }
 
@@ -1841,18 +1920,45 @@ fun LeaveTab(viewModel: TimeTrackingViewModel) {
     val context = LocalContext.current
     val today = JalaliCalendarHelper.fromEpochMillis(System.currentTimeMillis())
     val allLeaves by viewModel.allLeaves.collectAsStateWithLifecycle()
+    val allHolidays by viewModel.allHolidays.collectAsStateWithLifecycle()
+    val allHourlyLeaves by viewModel.allHourlyLeaves.collectAsStateWithLifecycle()
+    val monthlyHourlyLeave by viewModel.currentMonthHourlyLeave.collectAsStateWithLifecycle()
+    val tourahiCount by viewModel.currentMonthTourahiCount.collectAsStateWithLifecycle()
 
     var year by remember { mutableStateOf(today.year.toString()) }
     var month by remember { mutableStateOf(today.month.toString()) }
     var day by remember { mutableStateOf(today.day.toString()) }
+    var endDay by remember { mutableStateOf(today.day.toString()) }
     var selectedType by remember { mutableStateOf(LeaveTypes.DAILY) }
     var note by remember { mutableStateOf("") }
+
+    // مرخصی ساعتی
+    var hourlyDay by remember { mutableStateOf(today.day.toString()) }
+    var hourlyHours by remember { mutableStateOf("") }
+    var hourlyNote by remember { mutableStateOf("") }
+
+    // تعطیلی رسمی دستی
+    var holidayDay by remember { mutableStateOf(today.day.toString()) }
+    var holidayTitle by remember { mutableStateOf("") }
+    var fetchingHolidays by remember { mutableStateOf(false) }
+
+    // ماه انتخابی برای نمایش لیست تعطیلات/ساعتی
+    val selYear = year.toIntOrNull() ?: today.year
+    val selMonth = month.toIntOrNull() ?: today.month
+    val selMonthName = JalaliCalendarHelper.getPersianMonthName(selMonth)
+    val currentMonthHolidays = allHolidays.filter {
+        it.jalaliYear == selYear && it.jalaliMonth == selMonth
+    }
+    val currentMonthHourly = allHourlyLeaves.filter {
+        it.jalaliYear == selYear && it.jalaliMonth == selMonth
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
     ) {
+        // ---------------- مرخصی (روزانه / استعلاجی / توراهی) ----------------
         item {
             Card(
                 modifier = Modifier
@@ -1866,13 +1972,13 @@ fun LeaveTab(viewModel: TimeTrackingViewModel) {
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "ثبت مرخصی یک روزه",
+                        text = "ثبت مرخصی",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF00B0FF)
                     )
                     Text(
-                        text = "روز مرخصی از ساعات موظفی همان ماه کم می‌شود و در گزارش کارکرد و خروجی اکسل با نوع مرخصی و توضیحات نمایش داده می‌شود.",
+                        text = "روز مرخصی از ساعات موظفی همان ماه کم می‌شود. توراهی می‌تواند چندروزه باشد و هر بازه یک «بار» شمرده می‌شود (حداکثر ۳ بار در سال).",
                         fontSize = 12.sp,
                         color = Color(0xFF64748B)
                     )
@@ -1890,12 +1996,23 @@ fun LeaveTab(viewModel: TimeTrackingViewModel) {
                                 onClick = { selectedType = type }
                             )
                             Text(type, fontSize = 13.sp, color = Color(0xFF1F2937))
+                            if (type == LeaveTypes.TOURAHI) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "($tourahiCount/$TOURAHI_ANNUAL_CAP بار امسال)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (tourahiCount >= TOURAHI_ANNUAL_CAP) Color(0xFFEF5350) else Color(0xFF81C784)
+                                )
+                            }
                         }
                     }
 
+                    val isTourahi = selectedType == LeaveTypes.TOURAHI
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedTextField(
                             value = year,
@@ -1922,7 +2039,7 @@ fun LeaveTab(viewModel: TimeTrackingViewModel) {
                         OutlinedTextField(
                             value = day,
                             onValueChange = { day = it },
-                            label = { Text("روز", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            label = { Text(if (isTourahi) "از روز" else "روز", fontSize = 11.sp, color = Color(0xFF64748B)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -1930,6 +2047,19 @@ fun LeaveTab(viewModel: TimeTrackingViewModel) {
                                 unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
                             )
                         )
+                        if (isTourahi) {
+                            OutlinedTextField(
+                                value = endDay,
+                                onValueChange = { endDay = it },
+                                label = { Text("تا روز", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color(0xFF00B0FF),
+                                    unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                                )
+                            )
+                        }
                     }
 
                     OutlinedTextField(
@@ -1949,10 +2079,24 @@ fun LeaveTab(viewModel: TimeTrackingViewModel) {
                             val targetYear = year.toIntOrNull() ?: today.year
                             val targetMonth = month.toIntOrNull() ?: today.month
                             val targetDay = day.toIntOrNull() ?: today.day
+                            val lastDay = JalaliCalendarHelper.getDaysInMonth(targetYear, targetMonth)
                             if (targetMonth < 1 || targetMonth > 12 ||
-                                targetDay < 1 || targetDay > JalaliCalendarHelper.getDaysInMonth(targetYear, targetMonth)
+                                targetDay < 1 || targetDay > lastDay
                             ) {
                                 Toast.makeText(context, "تاریخ وارد شده نامعتبر است", Toast.LENGTH_LONG).show()
+                                return@Button
+                            }
+                            if (isTourahi) {
+                                if (tourahiCount >= TOURAHI_ANNUAL_CAP) {
+                                    Toast.makeText(context, "سقف ۳ بار مرخصی توراهی در سال پر شده است", Toast.LENGTH_LONG).show()
+                                    return@Button
+                                }
+                                val end = endDay.toIntOrNull() ?: targetDay
+                                val rangeEnd = end.coerceIn(targetDay, lastDay)
+                                viewModel.saveTourahiRange(targetYear, targetMonth, targetDay, rangeEnd, note) { count ->
+                                    note = ""
+                                    Toast.makeText(context, "$count روز توراهی ثبت شد", Toast.LENGTH_SHORT).show()
+                                }
                             } else {
                                 viewModel.saveLeave(targetYear, targetMonth, targetDay, selectedType, note)
                                 note = ""
@@ -1971,6 +2115,311 @@ fun LeaveTab(viewModel: TimeTrackingViewModel) {
             }
         }
 
+        // ---------------- مرخصی ساعتی ----------------
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(BorderStroke(1.dp, Color(0xFF1F2937).copy(alpha = 0.05f)), RoundedCornerShape(20.dp)),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "مرخصی ساعتی",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF00B0FF)
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.1f/%d ساعت ماه", monthlyHourlyLeave, MONTHLY_HOURLY_LEAVE_CAP.toInt()),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (monthlyHourlyLeave >= MONTHLY_HOURLY_LEAVE_CAP) Color(0xFFEF5350) else Color(0xFF81C784)
+                        )
+                    }
+                    Text(
+                        text = "تا ۸ ساعت در ماه؛ این ساعت‌ها کسری حضور را جبران می‌کنند و از سرجمع ساعت موظفی ماه کم نمی‌شوند.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = month,
+                            onValueChange = { month = it },
+                            label = { Text("ماه", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color(0xFF00B0FF),
+                                unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                            )
+                        )
+                        OutlinedTextField(
+                            value = hourlyDay,
+                            onValueChange = { hourlyDay = it },
+                            label = { Text("روز", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color(0xFF00B0FF),
+                                unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                            )
+                        )
+                        OutlinedTextField(
+                            value = hourlyHours,
+                            onValueChange = { hourlyHours = it },
+                            label = { Text("ساعت", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color(0xFF00B0FF),
+                                unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                            )
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = hourlyNote,
+                        onValueChange = { hourlyNote = it },
+                        label = { Text("توضیحات (اختیاری)", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF00B0FF),
+                            unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                        )
+                    )
+
+                    Button(
+                        onClick = {
+                            val targetMonth = month.toIntOrNull() ?: today.month
+                            val d = hourlyDay.toIntOrNull() ?: today.day
+                            val h = hourlyHours.toDoubleOrNull() ?: 0.0
+                            if (targetMonth < 1 || targetMonth > 12 ||
+                                d < 1 || d > JalaliCalendarHelper.getDaysInMonth(selYear, targetMonth)
+                            ) {
+                                Toast.makeText(context, "تاریخ وارد شده نامعتبر است", Toast.LENGTH_LONG).show()
+                            } else {
+                                viewModel.saveHourlyLeave(selYear, targetMonth, d, h, hourlyNote) { error ->
+                                    if (error == null) {
+                                        hourlyHours = ""
+                                        hourlyNote = ""
+                                        Toast.makeText(context, "مرخصی ساعتی ثبت شد", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B0FF))
+                    ) {
+                        Text("ثبت مرخصی ساعتی", fontWeight = FontWeight.Bold, color = Color(0xFF1F2937))
+                    }
+
+                    if (currentMonthHourly.isNotEmpty()) {
+                        Text(
+                            text = "مرخصی‌های ساعتی $selMonthName $selYear:",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1F2937)
+                        )
+                        currentMonthHourly.forEach { h ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                val noteText = if (h.note.isNullOrBlank()) "" else " - ${h.note}"
+                                Text(
+                                    text = "${h.jalaliDay} ${selMonthName}: ${String.format(Locale.US, "%.1f", h.hours)} ساعت$noteText",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF64748B),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { viewModel.deleteHourlyLeave(h) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "حذف",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------- تعطیلات رسمی ----------------
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(BorderStroke(1.dp, Color(0xFF1F2937).copy(alpha = 0.05f)), RoundedCornerShape(20.dp)),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "تعطیلات رسمی ماه",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF00B0FF)
+                    )
+                    Text(
+                        text = "این روزها به‌طور خودکار از سرجمع ساعت موظفی ماه کسر می‌شوند و سهمیهٔ مرخصی شما را مصرف نمی‌کنند.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B)
+                    )
+
+                    Button(
+                        enabled = !fetchingHolidays,
+                        onClick = {
+                            fetchingHolidays = true
+                            val targetYear = year.toIntOrNull() ?: today.year
+                            val targetMonth = month.toIntOrNull() ?: today.month
+                            viewModel.fetchOfficialHolidays(targetYear, targetMonth) { result ->
+                                fetchingHolidays = false
+                                result.fold(
+                                    onSuccess = { count ->
+                                        Toast.makeText(
+                                            context,
+                                            if (count == 0) "تعطیلی رسمی برای این ماه یافت نشد"
+                                            else "$count تعطیلی رسمی دریافت و ثبت شد",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { error ->
+                                        Toast.makeText(context, "خطا: ${error.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF))
+                    ) {
+                        Text(
+                            text = if (fetchingHolidays) "در حال دریافت از باحساب..." else "دریافت خودکار از باحساب (باحساب.ir)",
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1F2937)
+                        )
+                    }
+
+                    HorizontalDivider(color = Color(0xFF1F2937).copy(alpha = 0.08f))
+
+                    Text("افزودن دستی تعطیلی:", fontSize = 12.sp, color = Color(0xFF64748B))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = holidayDay,
+                            onValueChange = { holidayDay = it },
+                            label = { Text("روز ماه", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color(0xFF00B0FF),
+                                unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                            )
+                        )
+                        OutlinedTextField(
+                            value = holidayTitle,
+                            onValueChange = { holidayTitle = it },
+                            label = { Text("عنوان (اختیاری)", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            modifier = Modifier.weight(2f),
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color(0xFF00B0FF),
+                                unfocusedBorderColor = Color(0xFF1F2937).copy(alpha = 0.1f)
+                            )
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            val targetYear = year.toIntOrNull() ?: today.year
+                            val targetMonth = month.toIntOrNull() ?: today.month
+                            val d = holidayDay.toIntOrNull() ?: 0
+                            if (targetMonth < 1 || targetMonth > 12 ||
+                                d < 1 || d > JalaliCalendarHelper.getDaysInMonth(targetYear, targetMonth)
+                            ) {
+                                Toast.makeText(context, "تاریخ وارد شده نامعتبر است", Toast.LENGTH_LONG).show()
+                            } else {
+                                viewModel.saveHoliday(targetYear, targetMonth, d, holidayTitle)
+                                holidayTitle = ""
+                                Toast.makeText(context, "تعطیلی رسمی ثبت شد", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00B0FF))
+                    ) {
+                        Text("ثبت تعطیلی رسمی", fontWeight = FontWeight.Bold, color = Color(0xFF1F2937))
+                    }
+
+                    Text(
+                        text = "تعطیلات رسمی $selMonthName $selYear (${currentMonthHolidays.size} روز):",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF1F2937)
+                    )
+                    if (currentMonthHolidays.isEmpty()) {
+                        Text("تعطیلی رسمی ثبت نشده است.", fontSize = 12.sp, color = Color.Gray)
+                    } else {
+                        currentMonthHolidays.forEach { h ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${h.jalaliDay} ${selMonthName} - ${h.title ?: "تعطیل رسمی"}",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF64748B),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { viewModel.deleteHoliday(h) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "حذف",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------- لیست مرخصی‌های ثبت‌شده ----------------
         item {
             Text(
                 text = "مرخصی‌های ثبت شده (${allLeaves.size} روز)",
@@ -1999,7 +2448,16 @@ fun LeaveTab(viewModel: TimeTrackingViewModel) {
             }
         } else {
             items(allLeaves) { leave ->
-                LeaveItem(leave = leave, onDelete = { viewModel.deleteLeave(leave) })
+                LeaveItem(
+                    leave = leave,
+                    onDelete = {
+                        if (leave.leaveType == LeaveTypes.TOURAHI) {
+                            viewModel.deleteTourahiOccurrence(leave)
+                        } else {
+                            viewModel.deleteLeave(leave)
+                        }
+                    }
+                )
             }
         }
     }
